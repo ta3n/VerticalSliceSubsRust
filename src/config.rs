@@ -101,7 +101,8 @@ impl std::fmt::Debug for RedisSettings {
 #[derive(Debug, Clone)]
 pub struct AuthSettings {
     pub authority: String,
-    pub audience: Option<String>,
+    /// Required: without it a token issued to any client of the same provider would be accepted.
+    pub audience: String,
 }
 
 impl Settings {
@@ -136,9 +137,12 @@ impl Settings {
                         "Auth:Authority must use HTTPS unless Auth:RequireHttpsMetadata is false.",
                     ));
                 }
+                let audience = env.get("Auth__Audience").ok_or_else(|| {
+                    ConfigError::new("Auth:Audience is required when Auth:Authority is set.")
+                })?;
                 Some(AuthSettings {
                     authority: authority.trim_end_matches('/').to_owned(),
-                    audience: env.get("Auth__Audience").map(str::to_owned),
+                    audience: audience.to_owned(),
                 })
             }
         };
@@ -525,16 +529,19 @@ mod tests {
         assert!(err(&[("Outbox__Enabled", "yes")]).contains("true or false"));
         assert!(err(&[("Billing__GrpcAddress", "billing:5000")]).contains("http://"));
         assert!(err(&[("Auth__Authority", "http://kc/realms/x")]).contains("HTTPS"));
+        assert!(err(&[("Auth__Authority", "https://kc/realms/x")]).contains("Auth:Audience is required"));
 
         let auth = Settings::from_env(&env(&[
             ("ConnectionStrings__Postgres", PG),
             ("Auth__Authority", "http://kc/realms/x/"),
             ("Auth__RequireHttpsMetadata", "false"),
+            ("Auth__Audience", "api"),
         ]))
         .unwrap()
         .auth
         .unwrap();
         assert_eq!(auth.authority, "http://kc/realms/x");
+        assert_eq!(auth.audience, "api");
     }
 
     #[test]

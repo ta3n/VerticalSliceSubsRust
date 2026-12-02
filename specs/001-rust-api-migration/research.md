@@ -62,7 +62,7 @@ jitter (gRPC retry semantics). W3C `traceparent` injected into metadata. Only `h
 **Decision**: `jsonwebtoken` validation of RS/ES/PS-signed bearer tokens; OIDC discovery
 (`{authority}/.well-known/openid-configuration` → `jwks_uri`) fetched lazily with `reqwest`, keys
 cached and refreshed on an unknown `kid` (at most every 30 s). Checks: issuer = discovery issuer,
-audience = `Auth:Audience` when set, `exp`/`nbf` with 5 min skew (ASP.NET default). Roles from the
+audience = `Auth:Audience` (required with `Auth:Authority`; startup fails without it — .NET would reject every token instead), `exp`/`nbf` with 5 min skew (ASP.NET default). Roles from the
 `roles` claim (string or array). `Auth:RequireHttpsMetadata` (default true) rejects an `http://`
 authority at startup. Anonymous: `/health*`, `/openapi/v1.json`, `/scalar`. Read-only POST:
 `/subscriptions/search`. 401/403 render as problem `http-error`; 401 carries `WWW-Authenticate`.

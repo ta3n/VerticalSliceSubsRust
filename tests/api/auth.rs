@@ -194,6 +194,10 @@ async fn tokens_that_do_not_validate_are_rejected() {
         ),
         ("another audience", with(&|c| c["aud"] = json!("someone-else"))),
         (
+            "no audience",
+            with(&|c| _ = c.as_object_mut().unwrap().remove("aud")),
+        ),
+        (
             "another issuer",
             with(&|c| c["iss"] = json!("https://evil.example/realms/subscriptions")),
         ),
@@ -262,6 +266,7 @@ async fn an_unreachable_provider_is_a_500_not_a_401() {
                 "Auth__Authority",
                 "http://127.0.0.1:1/realms/subscriptions".into(),
             ),
+            ("Auth__Audience", AUDIENCE.into()),
             ("Auth__RequireHttpsMetadata", "false".into()),
         ],
         ..Default::default()

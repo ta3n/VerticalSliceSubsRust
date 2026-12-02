@@ -40,7 +40,7 @@ const ASYMMETRIC: &[Algorithm] = &[
 
 pub struct Authenticator {
     authority: String,
-    audience: Option<String>,
+    audience: String,
     /// Whether `/openapi/v1.json` and `/scalar` are mapped (and therefore anonymous).
     docs_enabled: bool,
     http: reqwest::Client,
@@ -136,10 +136,9 @@ impl Authenticator {
         validation.leeway = LEEWAY_SECONDS;
         validation.validate_nbf = true;
         validation.set_issuer(&[&keys.issuer]);
-        match &self.audience {
-            Some(audience) => validation.set_audience(&[audience]),
-            None => validation.validate_aud = false,
-        }
+        // `aud` is always required and checked: a token issued to another client of the provider is refused.
+        validation.set_audience(&[&self.audience]);
+        validation.set_required_spec_claims(&["exp", "aud"]);
 
         let candidates: Vec<_> = match header.kid.as_deref() {
             Some(kid) => keys.jwks.find(kid).into_iter().collect(),
@@ -279,7 +278,7 @@ mod tests {
     fn documentation_is_anonymous_only_when_mapped() {
         let settings = AuthSettings {
             authority: "https://idp".into(),
-            audience: None,
+            audience: "api".into(),
         };
         let on = Authenticator::new(&settings, true);
         let off = Authenticator::new(&settings, false);

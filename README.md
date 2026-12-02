@@ -94,7 +94,7 @@ service work unchanged. All are read at startup; an invalid value stops the proc
 | `Billing__GrpcAddress` | off | Billing gRPC endpoint (`http://host:port`); renewals return 503 without it |
 | `OpenApi__Enabled` | `false` | Serve `/openapi/v1.json` and `/scalar` |
 | `Auth__Authority` | off | OIDC issuer URL; enables bearer authentication |
-| `Auth__Audience` | — | Required `aud` of access tokens |
+| `Auth__Audience` | — (required with `Auth__Authority`) | Required `aud` of access tokens; startup fails without it |
 | `Auth__RequireHttpsMetadata` | `true` | Reject an `http://` authority |
 | `ASPNETCORE_URLS` / `ASPNETCORE_HTTP_PORTS` | `:8080` | Listening address |
 | `RUST_LOG` / `Logging__LogLevel__Default` | `info` | Log level of the JSON logs |
