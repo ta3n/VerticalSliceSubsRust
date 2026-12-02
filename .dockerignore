@@ -1,0 +1,11 @@
+target/
+.git/
+.claude/
+.specify/
+specs/
+graft/
+# The image's own toolchain builds the release; the pinned channel is for local development.
+rust-toolchain.toml
+.env
+*.log
+.DS_Store

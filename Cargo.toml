@@ -1,0 +1,89 @@
+[package]
+name = "subscription-management"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Subscription Management API (Rust port of the .NET Native AOT service)"
+license = "MIT"
+publish = false
+default-run = "subscription-api"
+
+[lib]
+name = "subscription_management"
+path = "src/lib.rs"
+
+[[bin]]
+name = "subscription-api"
+path = "src/main.rs"
+
+[[bin]]
+name = "migrator"
+path = "src/bin/migrator.rs"
+
+[[test]]
+name = "api"
+path = "tests/api/main.rs"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "time", "sync"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["catch-panic"] }
+http-body-util = "0.1"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+rust_decimal = { version = "1", features = ["serde-float", "serde-arbitrary-precision"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+sqlx = { version = "0.9", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls-aws-lc-rs",
+    "postgres",
+    "rust_decimal",
+    "chrono",
+    "uuid",
+] }
+
+redis = { version = "1", default-features = false, features = ["tokio-comp", "connection-manager"] }
+moka = { version = "0.12", features = ["future"] }
+
+tonic = { version = "0.14", default-features = false, features = ["codegen", "channel", "transport", "server", "router"] }
+tonic-prost = "0.14"
+prost = "0.14"
+
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+
+utoipa = { version = "6", features = ["chrono", "uuid", "decimal_float"] }
+utoipa-scalar = { version = "0.4", features = ["axum"] }
+
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+opentelemetry = "0.33"
+opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "grpc-tonic"] }
+tracing-opentelemetry = "0.34"
+
+thiserror = "2"
+base64 = "0.22"
+sha2 = "0.11"
+rand = "0.10"
+dotenvy = "0.15"
+
+[build-dependencies]
+tonic-prost-build = "0.14"
+protoc-bin-vendored = "3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+libc = "0.2"
+opentelemetry_sdk = { version = "0.33", features = ["testing"] }
+testcontainers = { version = "0.27", features = ["blocking"] }
+testcontainers-modules = { version = "0.15", features = ["postgres", "redis"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
