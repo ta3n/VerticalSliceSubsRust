@@ -16,6 +16,7 @@ import { makeHandleSummary } from './lib/report.js';
 
 const PROFILE = __ENV.PROFILE || 'load';
 const RATE_FACTOR = Number(__ENV.RATE_FACTOR || 1);
+const VU_HEADROOM = Number(__ENV.VU_HEADROOM || 1); // multiplies the pre-allocated VUs
 
 // Iterations per second of each flow at 1x (one iteration = one pass through the flow).
 const FLOWS = {
@@ -46,7 +47,13 @@ const ENDPOINTS = {
 
 function scenario(name, flow) {
   const rate = Math.max(1, Math.round(flow.rate * RATE_FACTOR));
-  const vus = (peak) => ({ preAllocatedVUs: Math.max(2, Math.ceil(peak / 4)), maxVUs: Math.max(10, peak * 4) });
+  // Concurrency needed = iterations per second × seconds per iteration. Pre-allocate enough VUs for the peak rate
+  // with every flow taking its whole p95 budget, so a sudden jump (spike) never waits for VUs to be initialised
+  // mid-run, which k6 reports as dropped iterations. maxVUs leaves room for slower-than-budget flows.
+  const vus = (peak) => {
+    const preAllocatedVUs = Math.max(2, Math.ceil(peak * (flow.flowP95 / 1000) * VU_HEADROOM));
+    return { preAllocatedVUs, maxVUs: Math.max(preAllocatedVUs * 4, 10) };
+  };
   const base = { exec: flow.exec, timeUnit: '1s' };
   switch (PROFILE) {
     case 'stress': {
@@ -116,7 +123,10 @@ export function setup() {
   return { ids, planCodes: plans.json('items').map((p) => p.code) };
 }
 
-/** Catalog browsing; one in twenty creates a plan and checks that the code cannot be taken twice. */
+/**
+ * Catalog browsing; one in 200 creates a plan and checks that the code cannot be taken twice. Plans cannot be
+ * deleted and GET /plans returns all of them, so a higher share would grow the list until it dominates the run.
+ */
 export function browse(data) {
   timeFlow('browse', () => {
     const list = call('GET /plans', '/plans');
@@ -127,7 +137,7 @@ export function browse(data) {
     const code = pick(data.planCodes);
     const plan = call('GET /plans/{code}', `/plans/${code}`);
     expectThat('plan read returns the code asked for', () => json(plan, 'code') === code, plan);
-    if (Math.random() < 0.05) {
+    if (Math.random() < 0.005) {
       const body = { code: newPlanCode(), name: 'Load plan', amount: 9.5, currency: 'EUR', interval: 'MONTH', trialDays: 0 };
       const created = call('POST /plans', '/plans', { body, expect: [201] });
       if (created.status === 201) op('plan_created');

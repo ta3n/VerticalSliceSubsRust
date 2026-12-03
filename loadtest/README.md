@@ -21,7 +21,7 @@ Prerequisite: [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/) ≥ 1.
 | Test | What it proves | Load shape |
 |---|---|---|
 | `smoke` | Every route answers as documented: happy paths, every RFC 9457 problem (400/404/405/409/415/503), `X-Trace-Id`, cache eviction, settle idempotency, void/pay conflicts, invoice periods (month-end clamping). **All checks must pass.** | 1 VU, `SMOKE_ITERATIONS` (3) |
-| `load` | Six flows side by side, each response verified: `browse` (plans, 5% create + duplicate), `read` (cached subscription), `signup` (create + read your write), `lifecycle` (create → pause → resume → renew → invoices → pay → cancel → read), `billing` (renew → settle twice / void twice → conflicting action), `search` (up to 3 pages, filter and order across pages) | arrival rates per flow, see `PROFILE` |
+| `load` | Six flows side by side, each response verified: `browse` (plans, 0.5% create + duplicate), `read` (cached subscription), `signup` (create + read your write), `lifecycle` (create → pause → resume → renew → invoices → pay → cancel → read), `billing` (renew → settle twice / void twice → conflicting action), `search` (up to 3 pages, filter and order across pages) | arrival rates per flow, see `PROFILE` |
 | `contention` | `PARALLEL` (10) identical or conflicting requests on one row at once: exactly one pause / cancel / payment / settlement with distinct payments / plan per code; settle with the same payment always succeeds with one `paidAt`; concurrent renewals produce contiguous, distinct periods; void vs pay has one consistent outcome | `CONTENTION_VUS` (4) for `CONTENTION_DURATION` (1m) |
 | `pagination` | Over `SEED_COUNT` (300) rows on three tied dates, while writers insert into the same range and cancel: every walk sees each seeded row exactly once, in `(startDate, id)` descending order, full pages, filter honoured; first vs deep page latency | `WALKERS` (4) + `WRITE_RATE` (20/s) for `PAGINATION_DURATION` (1m) |
 
@@ -46,6 +46,7 @@ per second, about 470 requests/s. `RATE_FACTOR` scales all of them.
 | `S2S` | `false` | Smoke: Billing + outbox configured, so renewals answer 202/404 instead of 503 |
 | `RATE_FACTOR` | `1` | Scale every arrival rate of `load` |
 | `SLO_FACTOR` | `1` | Scale every latency budget (e.g. `2` on a slow machine) |
+| `VU_HEADROOM` | `1` | `load`: VUs pre-allocated per flow = peak rate × flow p95 budget × this; raise it if the report shows dropped iterations |
 | `MAX_ERROR_RATE` | `0.01` | Allowed share of unexpected statuses |
 | `HTTP_TIMEOUT` | `30s` | Per request |
 | `DASHBOARD` | `true` | Export the k6 web dashboard (live at http://localhost:5665 during the run) |
