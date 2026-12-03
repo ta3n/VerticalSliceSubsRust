@@ -95,7 +95,7 @@ else
   for var in $(compgen -e); do
     case $var in
       BASE_URL|PROFILE|ACCESS_TOKEN|REPORT_DIR|TEST_NAME|GIT_SHA|GIT_DIRTY|K6_VERSION|DASHBOARD_FILE|K6_*|RATE_FACTOR|SLO_FACTOR|MAX_ERROR_RATE|HTTP_TIMEOUT|DURATION|STAGE|SPIKE_FACTOR|SOAK_DURATION|READ_POOL|SMOKE_ITERATIONS|S2S|PARALLEL|CONTENTION_*|SEED_COUNT|PAGE_SIZE|PAGINATION_DURATION|WALKERS|WRITE_RATE|MAX_LOGGED_FAILURES)
-        env_args+=(-e "$var=${!var}") ;;
+        env_args+=(-e "$var") ;; # name only: docker reads the value from its environment, so no secret in argv
     esac
   done
   docker run --rm -i --network host --user "$(id -u):$(id -g)" -v "$root:$root" -w "$root" "${env_args[@]}" \
