@@ -73,6 +73,9 @@ reporting; `report.md` fits a PR comment; `summary.json` holds k6's full summary
 
 Failures are logged by k6 as warnings with the response body (`MAX_LOGGED_FAILURES` per VU, default 5).
 
+**Close the live dashboard (http://localhost:5665) before the test ends.** While a browser is still connected,
+k6 does not exit after the run: the reports are not written and the next test does not start.
+
 ## Notes
 
 - Tests create data and never delete it; point them at a disposable database (`docker compose down -v`).
