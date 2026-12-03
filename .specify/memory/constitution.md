@@ -1,9 +1,8 @@
 <!--
 Sync Impact Report
-- Version change: (template) → 1.0.0
-- Principles defined: I. Contract Parity, II. Feature-Based Modules, III. Explicit Dependencies,
-  IV. Type-Safe Errors, V. Tested Behaviour, VI. Operational Readiness
-- Added sections: Technology Constraints, Development Workflow
+- Version change: 1.0.0 → 1.1.0
+- Modified sections: Technology Constraints (data access through the SeaORM ORM instead of hand-written
+  SQLx queries; the .NET service used raw SQL only because of Native AOT, which does not apply to Rust)
 - Removed sections: none
 - Deferred TODOs: none
 -->
@@ -67,11 +66,12 @@ non-root container image with a built-in `healthcheck` sub-command.
 
 ## Technology Constraints
 
-- Rust stable (edition 2024), Axum 0.8 on Tokio, SQLx (PostgreSQL, runtime queries with bound
-  parameters only), `rust_decimal` for money, `chrono` for dates, `serde` for JSON, `tracing` for
+- Rust stable (edition 2024), Axum 0.8 on Tokio, SeaORM 2 on SQLx (PostgreSQL), `rust_decimal` for money, `chrono` for dates, `serde` for JSON, `tracing` for
   logs, `redis` for the cache, `tonic` for the Billing gRPC client, `utoipa` for OpenAPI.
-- SQL is written by hand in one store per table; string-built SQL may only concatenate fixed
-  fragments chosen in code, never values.
+- Application data access goes through SeaORM: one entity per table and one store per feature that
+  maps entities to domain models. No hand-written SQL in the application; the exceptions are the
+  versioned migration scripts (the schema contract shared with .NET) and test fixtures.
+  Values are always bound parameters.
 - New dependencies require a concrete need that the standard library or an existing dependency does
   not cover.
 
@@ -92,4 +92,4 @@ MINOR for new principles or sections, PATCH for wording) and updating dependent 
 Every plan MUST include a Constitution Check; deviations MUST be recorded in its Complexity Tracking
 table with a justification.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-02 | **Last Amended**: 2026-12-02
+**Version**: 1.1.0 | **Ratified**: 2026-12-02 | **Last Amended**: 2026-12-03

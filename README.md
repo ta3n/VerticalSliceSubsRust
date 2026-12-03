@@ -6,7 +6,7 @@ JSON, same RFC 9457 problems, same PostgreSQL schema and migration journal, same
 layout and the same configuration keys. Billing, Payments, Relay, Reporting, the web app and the Aspire AppHost
 stay in .NET and talk to this service exactly as they talked to the .NET one.
 
-Stack: Axum 0.8 · Tokio · SQLx 0.9 (PostgreSQL) · redis-rs (+ moka fallback) · tonic 0.14 (Billing gRPC) ·
+Stack: Axum 0.8 · Tokio · SeaORM 2 on SQLx 0.9 (PostgreSQL) · redis-rs (+ moka fallback) · tonic 0.14 (Billing gRPC) ·
 jsonwebtoken (OIDC bearer auth) · utoipa + Scalar · tracing + OpenTelemetry.
 
 The specification, plan and tasks this was built from are in [specs/001-rust-api-migration](specs/001-rust-api-migration)
@@ -31,15 +31,20 @@ src/
 ├── infrastructure/         # database pool, cache, migrations, outbox, Billing gRPC gateway
 ├── shared/                 # JSON/path extractors, validation, money, time formatting
 └── modules/
-    ├── subscriptions/      # routes · handlers · model (state machine) · dto · store (SQL) · cache · cursor
-    ├── invoices/           # routes · handlers · model · dto · store
-    └── plans/              # routes · handlers · model · dto · store
+    ├── subscriptions/      # routes · handlers · model (state machine) · dto · entity · store · cache · cursor
+    ├── invoices/           # routes · handlers · model · dto · entity · store
+    └── plans/              # routes · handlers · model · dto · entity · store
 ```
 
 Each module keeps the reference layout: `routes` (paths) → `handlers` (HTTP + transaction) → `model` (rules,
-state transitions) → `store` (SQL with bound parameters only); `dto` holds the wire shapes and request validation.
-There are no repository traits or service interfaces with a single implementation: the handlers call the store
-functions directly inside a SQLx transaction.
+state transitions) → `store` (SeaORM queries, entity ↔ model mapping) → `entity` (the table, one field per
+column); `dto` holds the wire shapes and request validation. There are no repository traits or service interfaces
+with a single implementation: the handlers call the store functions directly, on the connection or inside a
+SeaORM transaction.
+
+Data access uses SeaORM rather than hand-written SQL. The .NET service writes raw SQL only because EF Core does
+not support Native AOT; Rust has no such constraint. The migrations stay versioned SQL files (applied by the
+migrator with SQLx) because they are the schema contract shared with the .NET service.
 
 Request pipeline, outermost first: **correlation** (honours or generates `X-Trace-Id`, opens the request span and
 continues the caller's `traceparent`) → **problem** (writes `application/problem+json` with `instance`,
@@ -53,7 +58,7 @@ continues the caller's `traceparent`) → **problem** (writes `application/probl
 | Minimal API endpoints per feature folder | `modules/<feature>/{routes,handlers}.rs` |
 | `ApiProblemException`, `ApiExceptionHandler`, status-code pages | `error::Problem`, `AppError`, `middleware::problem` |
 | `ThrowOnBadRequest` binding errors | `shared::json::{Json, OptionalJson}`, `shared::path::{PathId, PathText}` |
-| `NpgsqlDataSource` | `sqlx::PgPool` (lazy, pool size from `Maximum Pool Size`) |
+| `NpgsqlDataSource` + hand-written SQL | `sea_orm::DatabaseConnection` over a lazy `sqlx::PgPool` (pool size from `Maximum Pool Size`); SeaORM entities per table |
 | `IDistributedCache` (RedisCache / MemoryDistributedCache) | `infrastructure::cache::DistributedCache` (same hash layout) |
 | `GrpcBillingGateway` + retry `ServiceConfig` | `infrastructure::billing::BillingGateway` (3 attempts on UNAVAILABLE, 2 s deadline) |
 | `Outbox` | `infrastructure::outbox` (same table, types and payloads) |

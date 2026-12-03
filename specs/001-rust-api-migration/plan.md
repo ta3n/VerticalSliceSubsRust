@@ -16,8 +16,8 @@ binary is a drop-in replacement inside the existing multi-service system. Decisi
 
 **Language/Version**: Rust 1.100 stable, edition 2024
 
-**Primary Dependencies**: axum 0.8, tokio 1, sqlx 0.9 (postgres, rust_decimal, chrono, uuid,
-rustls), rust_decimal, chrono, uuid, serde/serde_json (arbitrary_precision), redis 1.x
+**Primary Dependencies**: axum 0.8, tokio 1, sea-orm 2.0 (entities, queries) on sqlx 0.9 (postgres,
+rust_decimal, chrono, uuid, rustls; also the migrator), rust_decimal, chrono, uuid, serde/serde_json (arbitrary_precision), redis 1.x
 (ConnectionManager), moka (in-process fallback cache), tonic 0.14 + prost (Billing client),
 jsonwebtoken (OIDC bearer validation) + reqwest (JWKS, healthcheck), utoipa + utoipa-scalar,
 tracing + tracing-subscriber (JSON) + opentelemetry-otlp, tower-http (catch-panic), thiserror
@@ -88,9 +88,9 @@ src/
 ├── openapi.rs              # utoipa document + Scalar
 ├── health.rs               # /health endpoints + healthcheck probe
 ├── modules/
-│   ├── subscriptions/{mod,routes,handlers,model,dto,store,cache,cursor}.rs
-│   ├── invoices/{mod,routes,handlers,model,dto,store}.rs
-│   └── plans/{mod,routes,handlers,model,dto,store}.rs
+│   ├── subscriptions/{mod,routes,handlers,model,dto,entity,store,cache,cursor}.rs
+│   ├── invoices/{mod,routes,handlers,model,dto,entity,store}.rs
+│   └── plans/{mod,routes,handlers,model,dto,entity,store}.rs
 ├── infrastructure/
 │   ├── database.rs         # pool, transactions, outbox
 │   ├── cache.rs            # Redis / in-process distributed cache

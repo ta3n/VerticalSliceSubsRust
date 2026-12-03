@@ -202,7 +202,7 @@ pub enum AppError {
     #[error("{} {}", .0.status, .0.slug)]
     Problem(Box<Problem>),
     #[error("database error: {0}")]
-    Database(#[from] sqlx::Error),
+    Database(#[from] sea_orm::DbErr),
     #[error("{0}")]
     Internal(String),
 }
@@ -219,14 +219,24 @@ impl AppError {
         match self {
             Self::Problem(problem) => *problem,
             // PostgreSQL numeric_value_out_of_range, e.g. an amount wider than NUMERIC(20,4).
-            Self::Database(sqlx::Error::Database(e)) if e.code().as_deref() == Some("22003") => {
-                Problem::value_out_of_range()
-            }
+            Self::Database(e) if sqlstate(&e).as_deref() == Some("22003") => Problem::value_out_of_range(),
             other => {
                 tracing::error!(error = %other, "Unhandled error");
                 Problem::internal()
             }
         }
+    }
+}
+
+/// The PostgreSQL SQLSTATE of a failed statement, if the database reported one.
+fn sqlstate(error: &sea_orm::DbErr) -> Option<String> {
+    use sea_orm::{DbErr, RuntimeErr};
+    match error {
+        DbErr::Exec(RuntimeErr::SqlxError(e)) | DbErr::Query(RuntimeErr::SqlxError(e)) => match e.as_ref() {
+            sqlx::Error::Database(e) => e.code().map(|c| c.into_owned()),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

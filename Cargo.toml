@@ -71,6 +71,7 @@ base64 = "0.22"
 sha2 = "0.11"
 rand = "0.10"
 dotenvy = "0.15"
+sea-orm = { version = "2.0", default-features = false, features = ["sqlx-postgres", "runtime-tokio", "macros", "with-chrono", "with-rust_decimal", "with-uuid"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14"

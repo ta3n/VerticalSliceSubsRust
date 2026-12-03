@@ -1,69 +1,65 @@
-use sqlx::postgres::PgRow;
-use sqlx::{PgConnection, Row};
+//! Persistence of the plan catalog through the SeaORM entity.
 
+use sea_orm::{
+    ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, TryInsertResult,
+};
+
+use super::entity::{self, ActiveModel, Column, Entity};
 use super::model::{Plan, PlanInterval};
 use crate::error::{AppError, AppResult};
 
-/// The column list as a literal, so queries stay `&'static str` (sqlx rejects runtime-built SQL).
-macro_rules! columns {
-    () => {
-        "code, name, amount, currency, billing_interval, trial_days, active"
-    };
-}
-
 /// Inserts the plan; false when the code already exists. ON CONFLICT makes the check atomic.
-pub async fn try_insert(connection: &mut PgConnection, p: &Plan) -> AppResult<bool> {
-    let result = sqlx::query(concat!(
-        "INSERT INTO plans (",
-        columns!(),
-        ") VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (code) DO NOTHING"
-    ))
-    .bind(&p.code)
-    .bind(&p.name)
-    .bind(p.amount)
-    .bind(&p.currency)
-    .bind(p.interval.as_db())
-    .bind(p.trial_days)
-    .bind(p.active)
-    .execute(connection)
-    .await?;
-    Ok(result.rows_affected() == 1)
+pub async fn try_insert(db: &impl ConnectionTrait, p: &Plan) -> AppResult<bool> {
+    let row = ActiveModel {
+        code: Set(p.code.clone()),
+        name: Set(p.name.clone()),
+        amount: Set(p.amount),
+        currency: Set(p.currency.clone()),
+        billing_interval: Set(p.interval.as_db().to_owned()),
+        trial_days: Set(p.trial_days),
+        active: Set(p.active),
+    };
+    let result = Entity::insert(row)
+        .on_conflict_do_nothing_on([Column::Code])
+        .exec_without_returning(db)
+        .await?;
+    Ok(matches!(result, TryInsertResult::Inserted(1)))
 }
 
 /// Only an active plan is a valid catalog entry.
-pub async fn find_active(connection: &mut PgConnection, code: &str) -> AppResult<Option<Plan>> {
-    let row = sqlx::query(concat!(
-        "SELECT ",
-        columns!(),
-        " FROM plans WHERE code = $1 AND active"
-    ))
-    .bind(code)
-    .fetch_optional(connection)
-    .await?;
-    row.as_ref().map(map).transpose()
+pub async fn find_active(db: &impl ConnectionTrait, code: &str) -> AppResult<Option<Plan>> {
+    Entity::find_by_id(code)
+        .filter(Column::Active.eq(true))
+        .one(db)
+        .await?
+        .map(Plan::try_from)
+        .transpose()
 }
 
-pub async fn list_active(connection: &mut PgConnection) -> AppResult<Vec<Plan>> {
-    let rows = sqlx::query(concat!(
-        "SELECT ",
-        columns!(),
-        " FROM plans WHERE active ORDER BY code"
-    ))
-    .fetch_all(connection)
-    .await?;
-    rows.iter().map(map).collect()
+pub async fn list_active(db: &impl ConnectionTrait) -> AppResult<Vec<Plan>> {
+    Entity::find()
+        .filter(Column::Active.eq(true))
+        .order_by_asc(Column::Code)
+        .all(db)
+        .await?
+        .into_iter()
+        .map(Plan::try_from)
+        .collect()
 }
 
-fn map(row: &PgRow) -> AppResult<Plan> {
-    let interval: String = row.try_get("billing_interval")?;
-    Ok(Plan {
-        code: row.try_get("code")?,
-        name: row.try_get("name")?,
-        amount: row.try_get("amount")?,
-        currency: row.try_get("currency")?,
-        interval: PlanInterval::parse(&interval)
-            .ok_or_else(|| AppError::internal("Unknown plan interval in database."))?,
-        trial_days: row.try_get("trial_days")?,
-        active: row.try_get("active")?,
-    })
+impl TryFrom<entity::Model> for Plan {
+    type Error = AppError;
+
+    fn try_from(row: entity::Model) -> AppResult<Self> {
+        Ok(Self {
+            interval: PlanInterval::parse(&row.billing_interval)
+                .ok_or_else(|| AppError::internal("Unknown plan interval in database."))?,
+            code: row.code,
+            name: row.name,
+            amount: row.amount,
+            currency: row.currency,
+            trial_days: row.trial_days,
+            active: row.active,
+        })
+    }
 }

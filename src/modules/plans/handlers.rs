@@ -20,8 +20,7 @@ pub async fn create(
     Json(request): Json<CreatePlanRequest>,
 ) -> AppResult<impl IntoResponse> {
     let plan = request.validate()?;
-    let mut connection = state.db.acquire().await?;
-    if !store::try_insert(&mut connection, &plan).await? {
+    if !store::try_insert(&state.db, &plan).await? {
         return Err(problems::duplicate(&plan.code).into());
     }
     let location = format!("/plans/{}", plan.code);
@@ -38,8 +37,7 @@ pub async fn get_plan(
     State(state): State<AppState>,
     PathText(code): PathText,
 ) -> AppResult<JsonResponse<PlanResponse>> {
-    let mut connection = state.db.acquire().await?;
-    let plan = store::find_active(&mut connection, &code)
+    let plan = store::find_active(&state.db, &code)
         .await?
         .ok_or_else(|| problems::not_found(&code))?;
     Ok(JsonResponse(PlanResponse::from(&plan)))
@@ -48,8 +46,7 @@ pub async fn get_plan(
 /// Active plans ordered by code.
 #[utoipa::path(get, path = "/plans", tag = "Plans", responses((status = 200, body = PlanList)))]
 pub async fn list(State(state): State<AppState>) -> AppResult<JsonResponse<PlanList>> {
-    let mut connection = state.db.acquire().await?;
-    let plans = store::list_active(&mut connection).await?;
+    let plans = store::list_active(&state.db).await?;
     Ok(JsonResponse(PlanList {
         items: plans.iter().map(PlanResponse::from).collect(),
     }))

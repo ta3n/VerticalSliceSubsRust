@@ -16,12 +16,22 @@ mediator/generic repository. Alternatives: multi-crate clean-architecture worksp
 17 endpoints).
 
 ## R3 Data access
-**Decision**: SQLx 0.9 runtime queries (`sqlx::query` + manual row mapping), `PgPool` created with
-`connect_lazy_with` (start without the database; readiness reports it). Prices are read with
-`trim_scale(price)` because `NUMERIC(57,28)` values carry 28 decimals, which overflow the 96-bit
-decimal mantissa for large integers; amounts (`NUMERIC(20,4)`) are read as stored.
-Alternatives: compile-time `query!` macros (need a live DB or offline cache at build time),
-SeaORM/Diesel (an ORM for 4 tables adds abstraction the source deliberately avoided).
+**Decision** (amended 2026-12-03): SeaORM 2.0 over SQLx 0.9. One entity per table
+(`modules/<feature>/entity.rs`, `infrastructure::outbox::entity`) and one store per feature that maps
+entities to domain models; the domain models stay free of persistence concerns. The .NET service writes
+raw SQL only because EF Core does not support Native AOT; that constraint does not exist in Rust.
+`DatabaseConnection` wraps a `PgPool` created with `connect_lazy_with` (start without the database;
+readiness reports it). Row locks use `lock_exclusive()` (`FOR UPDATE`); the plan insert uses
+`ON CONFLICT DO NOTHING`; search filters are a `Condition` tree. Prices are read with
+`trim_scale(price)` (a custom select expression) because `NUMERIC(57,28)` values carry 28 decimals,
+which overflow the 96-bit decimal mantissa for large integers; amounts (`NUMERIC(20,4)`) are read as
+stored. Updates use `update_many().set(..)` without `RETURNING` for the same reason. Status columns
+stay `String` in the entities and are converted by the domain enums (`as_db`/`from_db`), so each
+database literal is defined once. Migrations stay versioned SQL files applied with SQLx: they are the
+schema contract and journal shared with .NET, so SeaORM's schema migrations are not used.
+Alternatives: hand-written SQLx queries (the first implementation: more mapping code); Diesel (sync
+core, `diesel-async` adds a second pool model); compile-time `query!` macros (need a live DB or an
+offline cache at build time).
 
 ## R4 Money and JSON numbers
 **Decision**: `rust_decimal` with serde_json `arbitrary_precision` so `0.0000000000000000000000000001`

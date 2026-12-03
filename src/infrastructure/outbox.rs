@@ -4,11 +4,35 @@
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
+use sea_orm::{ActiveValue::Set, ConnectionTrait, EntityTrait};
 use serde::Serialize;
-use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::error::{AppError, AppResult};
+use crate::shared::time;
 use crate::telemetry;
+
+/// SeaORM entity for `outbox_messages`; `id` is an identity column the database assigns.
+pub mod entity {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "outbox_messages")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        #[sea_orm(column_name = "type")]
+        pub message_type: String,
+        pub payload: String,
+        pub traceparent: Option<String>,
+        pub occurred_at: DateTime,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
 
 /// API outbox → Relay → broker → Billing: starts the renewal saga.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -43,21 +67,18 @@ impl OutboxMessage for SubscriptionCanceled {
     const TYPE: &'static str = "SubscriptionCanceled";
 }
 
-pub async fn enqueue<M: OutboxMessage>(
-    connection: &mut PgConnection,
-    message: &M,
-) -> Result<(), sqlx::Error> {
-    let payload = serde_json::to_string(message).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-    sqlx::query(
-        "INSERT INTO outbox_messages (type, payload, traceparent, occurred_at) \
-         VALUES ($1, $2, $3, now() AT TIME ZONE 'UTC')",
-    )
-    .bind(M::TYPE)
-    .bind(payload)
-    // The W3C id of the current span, so the Relay continues this request's trace.
-    .bind(telemetry::current_traceparent())
-    .execute(connection)
-    .await?;
+pub async fn enqueue<M: OutboxMessage>(db: &impl ConnectionTrait, message: &M) -> AppResult<()> {
+    let payload = serde_json::to_string(message)
+        .map_err(|e| AppError::internal(format!("Serialising {}: {e}", M::TYPE)))?;
+    let row = entity::ActiveModel {
+        message_type: Set(M::TYPE.to_owned()),
+        payload: Set(payload),
+        // The W3C id of the current span, so the Relay continues this request's trace.
+        traceparent: Set(telemetry::current_traceparent()),
+        occurred_at: Set(time::now_micros().naive_utc()),
+        ..Default::default()
+    };
+    entity::Entity::insert(row).exec_without_returning(db).await?;
     Ok(())
 }
 

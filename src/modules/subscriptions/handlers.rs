@@ -2,6 +2,7 @@ use axum::Json as JsonResponse;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
+use sea_orm::TransactionTrait;
 
 use super::dto::{
     CreateSubscriptionRequest, RenewSubscriptionResult, SearchSubscriptionsRequest,
@@ -36,9 +37,7 @@ pub async fn create(
 ) -> AppResult<impl IntoResponse> {
     let new = request.validate()?;
     let subscription = Subscription::create(new.service_name, new.price, new.start_date, new.trial_ends_at)?;
-    let mut connection = state.db.acquire().await?;
-    store::insert(&mut connection, &subscription).await?;
-    drop(connection);
+    store::insert(&state.db, &subscription).await?;
 
     let response = SubscriptionResponse::from(&subscription);
     state.subscription_cache.put_after_commit(response.clone()).await; // warm the cache
@@ -61,11 +60,9 @@ pub async fn get_subscription(
     if let Some(cached) = state.subscription_cache.get(id).await {
         return Ok(JsonResponse(cached));
     }
-    let mut connection = state.db.acquire().await?;
-    let subscription = store::find(&mut connection, id)
+    let subscription = store::find(&state.db, id)
         .await?
         .ok_or_else(|| problems::not_found(id))?;
-    drop(connection);
     let response = SubscriptionResponse::from(&subscription);
     state.subscription_cache.put(&response).await;
     Ok(JsonResponse(response))
@@ -76,17 +73,17 @@ pub async fn get_subscription(
 #[utoipa::path(delete, path = "/subscriptions/{id}", tag = "Subscriptions", params(("id" = uuid::Uuid, Path)),
     responses((status = 204), (status = 400, body = ProblemDocument), (status = 404, body = ProblemDocument)))]
 pub async fn cancel(State(state): State<AppState>, PathId(id): PathId) -> AppResult<StatusCode> {
-    let mut tx = state.db.begin().await?;
-    let mut subscription = store::find_for_update(&mut tx, id)
+    let tx = state.db.begin().await?;
+    let mut subscription = store::find_for_update(&tx, id)
         .await?
         .ok_or_else(|| problems::not_found(id))?;
     subscription.cancel()?;
-    store::save_state(&mut tx, &subscription).await?;
+    store::save_state(&tx, &subscription).await?;
     // Payments refunds what it collected for the unused period; only a subscription with a collected payment
     // has anything to refund, so every other cancellation stays off the broker.
-    if state.outbox_enabled && invoice_store::has_collected_payment(&mut tx, id).await? {
+    if state.outbox_enabled && invoice_store::has_collected_payment(&tx, id).await? {
         outbox::enqueue(
-            &mut tx,
+            &tx,
             &SubscriptionCanceled {
                 subscription_id: id,
                 canceled_on: time::today(),
@@ -124,12 +121,12 @@ async fn change_state(
     id: uuid::Uuid,
     transition: fn(&mut Subscription) -> AppResult<()>,
 ) -> AppResult<JsonResponse<SubscriptionResponse>> {
-    let mut tx = state.db.begin().await?;
-    let mut subscription = store::find_for_update(&mut tx, id)
+    let tx = state.db.begin().await?;
+    let mut subscription = store::find_for_update(&tx, id)
         .await?
         .ok_or_else(|| problems::not_found(id))?;
     transition(&mut subscription)?;
-    store::save_state(&mut tx, &subscription).await?;
+    store::save_state(&tx, &subscription).await?;
     tx.commit().await?;
     let response = SubscriptionResponse::from(&subscription);
     state.subscription_cache.put_after_commit(response.clone()).await;
@@ -144,8 +141,8 @@ pub async fn renew(
     State(state): State<AppState>,
     PathId(id): PathId,
 ) -> AppResult<JsonResponse<RenewSubscriptionResult>> {
-    let mut tx = state.db.begin().await?;
-    let mut subscription = store::find_for_update(&mut tx, id)
+    let tx = state.db.begin().await?;
+    let mut subscription = store::find_for_update(&tx, id)
         .await?
         .ok_or_else(|| problems::not_found(id))?;
     let period = subscription.renew()?;
@@ -156,8 +153,8 @@ pub async fn renew(
         period,
         time::now_micros(),
     );
-    store::save_state(&mut tx, &subscription).await?;
-    invoice_store::insert(&mut tx, &invoice).await?;
+    store::save_state(&tx, &subscription).await?;
+    invoice_store::insert(&tx, &invoice).await?;
     tx.commit().await?;
 
     let result = RenewSubscriptionResult {
@@ -189,25 +186,23 @@ pub async fn start_renewal(
 
     // Quote before the transaction so no row lock is held across the remote call. The unlocked read may be
     // stale once the row is locked, which is fine: the quote depends only on the price, which never changes.
-    let mut connection = state.db.acquire().await?;
-    let mut candidate = store::find(&mut connection, id)
+    let mut candidate = store::find(&state.db, id)
         .await?
         .ok_or_else(|| problems::not_found(id))?;
-    drop(connection);
     let quoted_period = candidate.renew()?; // on the unlocked copy: rejects a subscription that is not active
     let quote = state
         .billing
         .get_renewal_quote(candidate.id, candidate.price, CURRENCY, quoted_period)
         .await?;
 
-    let mut tx = state.db.begin().await?;
-    let mut subscription = store::find_for_update(&mut tx, id)
+    let tx = state.db.begin().await?;
+    let mut subscription = store::find_for_update(&tx, id)
         .await?
         .ok_or_else(|| problems::not_found(id))?;
     let period = subscription.renew()?;
     let invoice = Invoice::issue(subscription.id, quote.total, CURRENCY, period, time::now_micros());
-    store::save_state(&mut tx, &subscription).await?;
-    invoice_store::insert(&mut tx, &invoice).await?;
+    store::save_state(&tx, &subscription).await?;
+    invoice_store::insert(&tx, &invoice).await?;
     let issued = InvoiceIssued {
         invoice_id: invoice.id,
         subscription_id: invoice.subscription_id,
@@ -216,7 +211,7 @@ pub async fn start_renewal(
         period_start: invoice.period_start,
         period_end: invoice.period_end,
     };
-    outbox::enqueue(&mut tx, &issued).await?;
+    outbox::enqueue(&tx, &issued).await?;
     tx.commit().await?;
     telemetry::record_invoice(invoice.id);
 
@@ -259,8 +254,7 @@ pub async fn search(
         .unwrap_or(DEFAULT_LIMIT) as usize;
 
     // One extra row tells whether another page exists.
-    let mut connection = state.db.acquire().await?;
-    let mut rows = store::search(&mut connection, status, after, limit as i64 + 1).await?;
+    let mut rows = store::search(&state.db, status, after, limit as u64 + 1).await?;
     let next_cursor = (rows.len() > limit).then(|| {
         rows.truncate(limit);
         let last = &rows[limit - 1];

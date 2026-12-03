@@ -1,5 +1,6 @@
 use axum::Json as JsonResponse;
 use axum::extract::State;
+use sea_orm::TransactionTrait;
 
 use super::dto::{InvoiceList, InvoiceResponse, RenewalStatusResponse, SettleInvoiceRequest};
 use super::model::problems;
@@ -23,8 +24,7 @@ pub async fn get_invoice(
     State(state): State<AppState>,
     PathId(id): PathId,
 ) -> AppResult<JsonResponse<InvoiceResponse>> {
-    let mut connection = state.db.acquire().await?;
-    let invoice = store::find(&mut connection, id)
+    let invoice = store::find(&state.db, id)
         .await?
         .ok_or_else(|| problems::not_found(id))?;
     Ok(JsonResponse(InvoiceResponse::from(&invoice)))
@@ -38,11 +38,10 @@ pub async fn list_by_subscription(
     State(state): State<AppState>,
     PathId(id): PathId,
 ) -> AppResult<JsonResponse<InvoiceList>> {
-    let mut connection = state.db.acquire().await?;
-    if !subscription_store::exists(&mut connection, id).await? {
+    if !subscription_store::exists(&state.db, id).await? {
         return Err(subscription_problems::not_found(id).into());
     }
-    let invoices = store::list_by_subscription(&mut connection, id).await?;
+    let invoices = store::list_by_subscription(&state.db, id).await?;
     Ok(JsonResponse(InvoiceList {
         items: invoices.iter().map(InvoiceResponse::from).collect(),
     }))
@@ -57,12 +56,12 @@ pub async fn pay(
     State(state): State<AppState>,
     PathId(id): PathId,
 ) -> AppResult<JsonResponse<InvoiceResponse>> {
-    let mut tx = state.db.begin().await?;
-    let mut invoice = store::find_for_update(&mut tx, id)
+    let tx = state.db.begin().await?;
+    let mut invoice = store::find_for_update(&tx, id)
         .await?
         .ok_or_else(|| problems::not_found(id))?;
     invoice.pay(time::now_micros())?;
-    store::save_payment(&mut tx, &invoice).await?;
+    store::save_payment(&tx, &invoice).await?;
     tx.commit().await?;
     Ok(JsonResponse(InvoiceResponse::from(&invoice)))
 }
@@ -87,26 +86,26 @@ pub async fn settle(
     errors.into_result()?;
     let payment_id = request.payment_id.expect("validated");
 
-    let mut tx = state.db.begin().await?;
-    let existing = store::find(&mut tx, id)
+    let tx = state.db.begin().await?;
+    let existing = store::find(&tx, id)
         .await?
         .ok_or_else(|| problems::not_found(id))?;
     // Serialise cancellation and settlement so a capture arriving after a cancel still starts the refund.
-    let subscription = subscription_store::find_for_update(&mut tx, existing.subscription_id)
+    let subscription = subscription_store::find_for_update(&tx, existing.subscription_id)
         .await?
         .ok_or_else(|| subscription_problems::not_found(existing.subscription_id))?;
-    let mut invoice = store::find_for_update(&mut tx, id)
+    let mut invoice = store::find_for_update(&tx, id)
         .await?
         .ok_or_else(|| problems::not_found(id))?;
     let was_open = invoice.status == super::model::InvoiceStatus::Open;
     invoice.settle(payment_id, time::now_micros())?;
-    store::save_settlement(&mut tx, &invoice).await?;
+    store::save_payment(&tx, &invoice).await?;
     if was_open && state.outbox_enabled && subscription.status == SubscriptionStatus::Canceled {
         let canceled = SubscriptionCanceled {
             subscription_id: subscription.id,
             canceled_on: time::today(),
         };
-        outbox::enqueue(&mut tx, &canceled).await?;
+        outbox::enqueue(&tx, &canceled).await?;
     }
     tx.commit().await?;
     Ok(JsonResponse(InvoiceResponse::from(&invoice)))
@@ -123,12 +122,12 @@ pub async fn void(
     PathId(id): PathId,
 ) -> AppResult<JsonResponse<InvoiceResponse>> {
     telemetry::record_invoice(id);
-    let mut tx = state.db.begin().await?;
-    let mut invoice = store::find_for_update(&mut tx, id)
+    let tx = state.db.begin().await?;
+    let mut invoice = store::find_for_update(&tx, id)
         .await?
         .ok_or_else(|| problems::not_found(id))?;
     invoice.void()?;
-    store::save_void(&mut tx, &invoice).await?;
+    store::save_void(&tx, &invoice).await?;
     tx.commit().await?;
     Ok(JsonResponse(InvoiceResponse::from(&invoice)))
 }

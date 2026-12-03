@@ -35,7 +35,7 @@ async fn all(State(state): State<AppState>) -> Response {
 }
 
 async fn database_ok(state: &AppState) -> bool {
-    match sqlx::query("SELECT 1").execute(&state.db).await {
+    match state.db.ping().await {
         Ok(_) => true,
         Err(e) => {
             tracing::warn!(error = %e, "Health check: database unreachable");

@@ -24,7 +24,7 @@ pub fn build_state(settings: &Settings) -> Result<AppState, Box<dyn std::error::
         settings.cache_ttl,
     )?);
     Ok(AppState {
-        db: database::create_pool(&settings.postgres),
+        db: database::connect(&settings.postgres),
         subscription_cache: SubscriptionCache::new(cache.clone()),
         cache,
         billing: Arc::new(BillingGateway::new(settings.billing_address.as_deref())?),
