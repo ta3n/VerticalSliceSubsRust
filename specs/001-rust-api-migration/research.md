@@ -59,7 +59,12 @@ first use, 1 s response timeout) or in-process `moka` with the configured TTL. R
 `Microsoft.Extensions.Caching.StackExchangeRedis` layout: key `subs:subscriptions:{id}`, a hash with
 `absexp` (.NET ticks), `sldexp` = -1 and `data` (JSON), plus `EXPIRE`. Failures are logged and
 treated as misses. Post-commit cache writes run in a spawned task so a disconnecting client cannot
-leave a stale entry. Alternatives: plain `SET` (breaks mixed .NET/Rust deployments).
+leave a stale entry. When that refresh fails (a load test that overloaded the service produced 592 failed
+evictions: canceled subscriptions read as active until the TTL), it is retried in the background
+as an eviction after 0.2 s, 1 s and 5 s; the response waits only for the first attempt. Only
+evictions are retried, since a late eviction costs one miss while a late write could overwrite a
+newer state. Alternatives: plain `SET` (breaks mixed .NET/Rust deployments); retrying the write
+itself (can reorder with a later change).
 
 ## R8 Billing gRPC
 **Decision**: tonic 0.14 + prost generated from the unchanged `billing.proto` (protoc from
