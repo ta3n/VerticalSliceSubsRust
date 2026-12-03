@@ -60,11 +60,18 @@ first use, 1 s response timeout) or in-process `moka` with the configured TTL. R
 `absexp` (.NET ticks), `sldexp` = -1 and `data` (JSON), plus `EXPIRE`. Failures are logged and
 treated as misses. Post-commit cache writes run in a spawned task so a disconnecting client cannot
 leave a stale entry. When that refresh fails (a load test that overloaded the service produced 592 failed
-evictions: canceled subscriptions read as active until the TTL), it is retried in the background
-as an eviction after 0.2 s, 1 s and 5 s; the response waits only for the first attempt. Only
-evictions are retried, since a late eviction costs one miss while a late write could overwrite a
-newer state. Alternatives: plain `SET` (breaks mixed .NET/Rust deployments); retrying the write
-itself (can reorder with a later change).
+evictions: canceled subscriptions read as active until the TTL), the subscription is marked pending
+(this instance reads it from the database, bypassing the cache) and the eviction is retried in the
+background with backoff (0.25 s doubling to 5 s) until it succeeds or one TTL has passed; the
+response waits only for the first attempt. Only evictions are retried, since a late eviction costs
+one miss while a late write could overwrite a newer state.
+A circuit breaker guards every Redis call: 3 consecutive failures open it for 5 s, during which
+calls fail at once (a miss, logged at debug); then one probe call decides (success closes it, failure
+reopens it; a probe still running after the call timeout is presumed lost). A 3 s `docker pause` of
+Redis under the spike load test had pushed read p99 to 2 s and dropped 2,218 iterations because
+every request waited for the timeouts. Alternatives: plain `SET` (breaks mixed .NET/Rust
+deployments); retrying the write itself (can reorder with a later change); a shorter call timeout
+alone (still paid by every request during an outage).
 
 ## R8 Billing gRPC
 **Decision**: tonic 0.14 + prost generated from the unchanged `billing.proto` (protoc from

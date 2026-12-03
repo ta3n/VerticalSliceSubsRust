@@ -85,51 +85,68 @@ async fn cancel_evicts_so_the_next_read_reloads_the_fresh_status() {
     assert_eq!(app.get(&format!("/subscriptions/{id}")).await.json()["status"], 2);
 }
 
-/// A TCP proxy in front of the test Redis that can be cut: `down` drops every open connection and refuses new
-/// ones (cache calls fail at once), `up` lets traffic through again.
+/// A TCP proxy in front of the test Redis that can be cut: `down` refuses connections (cache calls fail at once),
+/// `freeze` accepts them but never answers (calls time out, like a paused Redis), `up` lets traffic through again.
+/// Every switch drops the connections opened in the previous mode.
 struct RedisLink {
     address: String,
-    up: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    mode: std::sync::Arc<std::sync::atomic::AtomicU8>,
     connections: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
 }
+
+const LINK_UP: u8 = 0;
+const LINK_DOWN: u8 = 1;
+const LINK_FROZEN: u8 = 2;
 
 impl RedisLink {
     async fn start() -> Self {
         use std::sync::atomic::Ordering;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(LINK_UP));
         let connections = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (accepting, tracked) = (up.clone(), connections.clone());
+        let (current, tracked) = (mode.clone(), connections.clone());
         tokio::spawn(async move {
             while let Ok((mut client, _)) = listener.accept().await {
-                if !accepting.load(Ordering::SeqCst) {
-                    continue; // dropped: the connection closes immediately
-                }
-                let pipe = tokio::spawn(async move {
-                    if let Ok(mut redis) = tokio::net::TcpStream::connect(&infra().redis).await {
-                        let _ = tokio::io::copy_bidirectional(&mut client, &mut redis).await;
-                    }
-                });
+                let pipe = match current.load(Ordering::SeqCst) {
+                    LINK_DOWN => continue, // dropped: the connection closes immediately
+                    LINK_FROZEN => tokio::spawn(async move {
+                        let _held = client; // open, but nothing is ever answered
+                        std::future::pending::<()>().await;
+                    }),
+                    _ => tokio::spawn(async move {
+                        if let Ok(mut redis) = tokio::net::TcpStream::connect(&infra().redis).await {
+                            let _ = tokio::io::copy_bidirectional(&mut client, &mut redis).await;
+                        }
+                    }),
+                };
                 tracked.lock().unwrap().push(pipe.abort_handle());
             }
         });
         Self {
             address,
-            up,
+            mode,
             connections,
         }
     }
 
-    fn down(&self) {
-        self.up.store(false, std::sync::atomic::Ordering::SeqCst);
+    fn set(&self, mode: u8) {
+        self.mode.store(mode, std::sync::atomic::Ordering::SeqCst);
         for pipe in self.connections.lock().unwrap().drain(..) {
             pipe.abort();
         }
     }
 
+    fn down(&self) {
+        self.set(LINK_DOWN);
+    }
+
+    fn freeze(&self) {
+        self.set(LINK_FROZEN);
+    }
+
     fn up(&self) {
-        self.up.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.set(LINK_UP);
     }
 
     async fn app(&self) -> TestApp {
@@ -184,6 +201,39 @@ async fn a_state_change_whose_cache_refresh_fails_is_not_served_stale_once_redis
     link.up();
     eventually(Duration::from_secs(10), || async { !is_cached(&id).await }).await;
     assert_eq!(app.get(&format!("/subscriptions/{id}")).await.json()["status"], 3);
+}
+
+#[tokio::test]
+async fn a_frozen_redis_opens_the_circuit_so_requests_stop_waiting_and_it_closes_once_redis_is_back() {
+    let link = RedisLink::start().await;
+    let app = link.app().await;
+    let id = id(&app.create_subscription(&subscription()).await);
+    let path = format!("/subscriptions/{id}");
+
+    link.freeze();
+    let mut durations = Vec::new();
+    for _ in 0..10 {
+        let started = Instant::now();
+        let response = app.get(&path).await;
+        durations.push(started.elapsed());
+        // Served from the database while the cache is unavailable.
+        assert_eq!(response.json()["status"], 1);
+    }
+    // The first reads wait for the Redis timeouts; once the circuit is open the rest do not touch Redis.
+    assert!(durations[0] >= Duration::from_millis(250), "{durations:?}");
+    assert!(
+        durations[5..].iter().all(|d| *d < Duration::from_millis(100)),
+        "{durations:?}"
+    );
+
+    link.up();
+    redis().await.del::<_, ()>(key(&id)).await.unwrap();
+    // After the open period one read probes Redis, closes the circuit and fills the cache again.
+    eventually(Duration::from_secs(15), || async {
+        app.get(&path).await;
+        is_cached(&id).await
+    })
+    .await;
 }
 
 #[tokio::test]

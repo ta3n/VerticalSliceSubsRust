@@ -1,40 +1,65 @@
 //! Cache-aside view of [`SubscriptionResponse`] keyed by subscription id: filled on read and on
 //! create/pause/resume/renew, dropped on cancel. Backend failures are logged and treated as a miss, so a Redis
-//! outage degrades to database reads (entries expire after the TTL either way).
+//! outage degrades to database reads (entries expire after the TTL either way); while the Redis circuit is open
+//! every call is a miss at once.
 //!
-//! A failed refresh after a commit would leave the previous state cached until the TTL, so it is retried in the
-//! background as an eviction. Only evictions are retried: a late eviction costs one cache miss, while a late
-//! write could overwrite a newer state.
+//! A failed refresh after a commit would leave the previous state cached until the TTL. The subscription is then
+//! marked pending: this instance reads it from the database, not the cache, while the eviction is retried in the
+//! background with backoff until it succeeds or the entry has expired anyway. Only evictions are retried: a late
+//! eviction costs one cache miss, while a late write could overwrite a newer state.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use uuid::Uuid;
 
 use super::dto::SubscriptionResponse;
-use crate::infrastructure::cache::DistributedCache;
+use crate::infrastructure::cache::{CacheError, DistributedCache};
+
+/// First pause before retrying an eviction; it doubles up to [`MAX_RETRY_DELAY`].
+const FIRST_RETRY_DELAY: Duration = Duration::from_millis(250);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
-pub struct SubscriptionCache(Arc<DistributedCache>);
-
-/// Pauses before each background eviction attempt after a failed post-commit refresh.
-const EVICTION_RETRY_DELAYS: [Duration; 3] = [
-    Duration::from_millis(200),
-    Duration::from_secs(1),
-    Duration::from_secs(5),
-];
+pub struct SubscriptionCache {
+    cache: Arc<DistributedCache>,
+    /// Subscriptions whose cached entry may be stale (a post-commit refresh failed and is being retried).
+    pending: Arc<Mutex<HashSet<Uuid>>>,
+}
 
 fn key(id: Uuid) -> String {
     format!("subscriptions:{id}")
 }
 
+fn log_failure(error: &CacheError, id: Uuid, what: &str) {
+    // An open circuit was logged once when it opened; one warning per call would flood the log.
+    if error.is_circuit_open() {
+        tracing::debug!(%error, subscription_id = %id, "{what}");
+    } else {
+        tracing::warn!(%error, subscription_id = %id, "{what}");
+    }
+}
+
 impl SubscriptionCache {
     pub fn new(cache: Arc<DistributedCache>) -> Self {
-        Self(cache)
+        Self {
+            cache,
+            pending: Arc::default(),
+        }
+    }
+
+    fn pending(&self) -> std::sync::MutexGuard<'_, HashSet<Uuid>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub async fn get(&self, id: Uuid) -> Option<SubscriptionResponse> {
-        match self.0.get(&key(id)).await {
+        if self.pending().contains(&id) {
+            return None; // the cached entry may be older than the database
+        }
+        match self.cache.get(&key(id)).await {
             Ok(Some(bytes)) => match serde_json::from_slice(&bytes) {
                 Ok(response) => Some(response),
                 Err(error) => {
@@ -44,7 +69,7 @@ impl SubscriptionCache {
             },
             Ok(None) => None,
             Err(error) => {
-                tracing::warn!(%error, subscription_id = %id, "Cache read failed");
+                log_failure(&error, id, "Cache read failed");
                 None
             }
         }
@@ -53,10 +78,10 @@ impl SubscriptionCache {
     /// Caches the response; false (logged) when the backend failed.
     pub async fn put(&self, response: &SubscriptionResponse) -> bool {
         let bytes = serde_json::to_vec(response).expect("a subscription response always serialises");
-        match self.0.set(&key(response.id), bytes).await {
+        match self.cache.set(&key(response.id), bytes).await {
             Ok(()) => true,
             Err(error) => {
-                tracing::warn!(%error, subscription_id = %response.id, "Cache write failed");
+                log_failure(&error, response.id, "Cache write failed");
                 false
             }
         }
@@ -64,10 +89,10 @@ impl SubscriptionCache {
 
     /// Drops the entry; false (logged) when the backend failed.
     pub async fn evict(&self, id: Uuid) -> bool {
-        match self.0.remove(&key(id)).await {
+        match self.cache.remove(&key(id)).await {
             Ok(()) => true,
             Err(error) => {
-                tracing::warn!(%error, subscription_id = %id, "Cache eviction failed");
+                log_failure(&error, id, "Cache eviction failed");
                 false
             }
         }
@@ -97,18 +122,32 @@ impl SubscriptionCache {
         .await;
     }
 
-    /// Keeps trying to drop the entry, so the state from before the commit is not served until the TTL.
+    /// Marks the subscription pending and keeps trying to drop its entry, until that succeeds or the entry has
+    /// expired anyway (one TTL after the failure, since it was written before).
     fn retry_eviction(&self, id: Uuid) {
+        if !self.pending().insert(id) {
+            return; // a retry for this subscription is already running
+        }
         let cache = self.clone();
         tokio::spawn(async move {
-            for delay in EVICTION_RETRY_DELAYS {
+            let give_up = tokio::time::Instant::now() + cache.cache.ttl();
+            let mut delay = FIRST_RETRY_DELAY;
+            let evicted = loop {
                 tokio::time::sleep(delay).await;
                 if cache.evict(id).await {
-                    tracing::info!(subscription_id = %id, "Stale cache entry evicted on retry");
-                    return;
+                    break true;
                 }
+                if tokio::time::Instant::now() >= give_up {
+                    break false;
+                }
+                delay = (delay * 2).min(MAX_RETRY_DELAY);
+            };
+            cache.pending().remove(&id);
+            if evicted {
+                tracing::info!(subscription_id = %id, "Stale cache entry evicted on retry");
+            } else {
+                tracing::warn!(subscription_id = %id, "Cache eviction kept failing until the entry expired");
             }
-            tracing::error!(subscription_id = %id, "Cache eviction kept failing: the entry may be stale until it expires");
         });
     }
 }
