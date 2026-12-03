@@ -122,6 +122,19 @@ drive it with `tower::ServiceExt::oneshot`. Billing is a real tonic server per t
 an in-process OIDC provider (`tests/api/fixtures/oidc-signing-key.pem` is a throwaway test key). Tests run one at a
 time because they share the database. Containers are removed when the test process exits.
 
+### Load tests
+
+`loadtest/` holds k6 tests that load the running API and verify every response: `smoke` (every route and error
+contract), `load` (six user flows; profiles `load`, `stress`, `spike`, `soak`), `contention` (same-row races) and
+`pagination` (keyset paging under concurrent writes). Each run writes an HTML report, the k6 time-series
+dashboard, Markdown, JUnit XML and container CPU/memory samples to `loadtest/reports/`. See
+[loadtest/README.md](loadtest/README.md).
+
+```sh
+docker compose up -d --build
+loadtest/run.sh smoke && loadtest/run.sh load
+```
+
 ## Deploy
 
 `Dockerfile` builds both binaries in one release build and ships each on `gcr.io/distroless/cc-debian12:nonroot`
